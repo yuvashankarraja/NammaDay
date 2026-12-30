@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Download,
   Mic,
   Play,
   RefreshCw,
@@ -9,14 +10,17 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { useApp } from '../store/useAppStore';
 import type { VoiceAccent, VoiceCategory, VoiceGender, VoiceProviderMode } from '../types';
 import {
   loadAvailableVoices,
+  openAndroidVoiceInstall,
   pickBestVoices,
   rankVoices,
   stopCoachVoice,
   type RankedVoice,
+  type UnifiedVoice,
 } from '../utils/voiceCoach';
 import { Badge, Button, InputField, Toggle } from './ui/Primitives';
 
@@ -33,7 +37,7 @@ export function VoiceCoachPanel() {
   const voice = state.voice;
   const userName = state.profile.name?.trim() || 'Yuva';
 
-  const [rawVoices, setRawVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [rawVoices, setRawVoices] = useState<UnifiedVoice[]>([]);
   const [previewCat, setPreviewCat] = useState<VoiceCategory>('water');
   const [speaking, setSpeaking] = useState(false);
   const [lastSpoken, setLastSpoken] = useState<{ text: string; engine: string } | null>(null);
@@ -466,9 +470,24 @@ export function VoiceCoachPanel() {
       </div>
 
       {/* Android Offline Tip */}
-      <div className="rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] p-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
-        <strong className="text-[var(--text)]">Tip for best offline Indian English voice on Android:</strong>{' '}
-        Go to <em>Settings → System → Languages & Input → Text-to-speech output → Google Speech Services → Install voice data → English (India)</em> and pick a natural voice.
+      <div className="rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] p-3 text-[11px] text-[var(--text-muted)] leading-relaxed space-y-2.5">
+        <p>
+          <strong className="text-[var(--text)]">Tip for best offline Indian English voice on Android:</strong>{' '}
+          Go to <em>Settings → System → Languages & Input → Text-to-speech output → Google Speech Services → Install voice data → English (India)</em> and pick a natural voice.
+        </p>
+        {Capacitor.isNativePlatform() && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="w-full"
+            onClick={async () => {
+              const ok = await openAndroidVoiceInstall();
+              if (!ok) showToast('Open Android Settings → Text-to-speech output.', 'info');
+            }}
+          >
+            <Download className="h-3.5 w-3.5" /> Install / Manage Android Voice Packs
+          </Button>
+        )}
       </div>
     </div>
   );

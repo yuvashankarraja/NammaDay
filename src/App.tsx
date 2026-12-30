@@ -193,12 +193,12 @@ function AppShell() {
       {/* Toast */}
       {toast && (
         <div
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[100] px-4 py-2.5 rounded-2xl border shadow-xl text-xs font-semibold max-w-[90vw] text-center animate-pop-in ${
+          className={`fixed bottom-24 left-1/2 -translate-x-1/2 z-[120] px-4 py-2.5 rounded-2xl border shadow-2xl text-xs font-semibold max-w-[90vw] text-center animate-pop-in backdrop-blur-md ${
             toast.tone === 'warning'
-              ? 'bg-amber-500/15 border-amber-500/35 text-amber-200 backdrop-blur-md'
+              ? 'bg-amber-950/90 border-amber-500/40 text-amber-200'
               : toast.tone === 'info'
-              ? 'bg-[var(--surface)] border-sky-500/35 text-sky-400'
-              : 'bg-[var(--surface)] border-emerald-500/35 text-emerald-400'
+              ? 'bg-[var(--surface)]/95 border-sky-500/40 text-sky-400'
+              : 'bg-[var(--surface)]/95 border-emerald-500/40 text-emerald-400'
           }`}
         >
           {toast.text}

@@ -1,7 +1,23 @@
+import { Capacitor } from '@capacitor/core';
+import {
+  QueueStrategy,
+  TextToSpeech,
+  type SpeechSynthesisVoice as NativeTTSVoice,
+} from '@capacitor-community/text-to-speech';
 import type { VoiceCategory, VoiceCoachSettings, VoiceGender } from '../types';
 
+export interface UnifiedVoice {
+  index: number; // native array index for @capacitor-community/text-to-speech
+  uri: string;
+  name: string;
+  lang: string;
+  localService: boolean;
+  isNative: boolean;
+  webVoice?: SpeechSynthesisVoice;
+}
+
 export interface RankedVoice {
-  voice: SpeechSynthesisVoice;
+  voice: UnifiedVoice;
   uri: string;
   name: string;
   cleanLabel: string;
@@ -16,7 +32,13 @@ export interface RankedVoice {
 export interface SpeakResult {
   ok: boolean;
   text: string;
-  engineUsed: 'elevenlabs' | 'custom_endpoint' | 'neural_browser' | 'offline_fallback' | 'none';
+  engineUsed:
+    | 'native_android'
+    | 'elevenlabs'
+    | 'custom_endpoint'
+    | 'neural_browser'
+    | 'offline_fallback'
+    | 'none';
   voiceName: string;
   usedFallback: boolean;
   message: string;
@@ -49,6 +71,8 @@ const FEMALE_HINTS = [
   'woman',
   'en-in-x-enc',
   'en-in-x-end',
+  'en-in-x-ahp',
+  'en-in-x-cxx',
 ];
 
 const MALE_HINTS = [
@@ -74,12 +98,14 @@ const MALE_HINTS = [
   'man',
   'en-in-x-ena',
   'en-in-x-ene',
+  'en-in-x-cfe',
 ];
 
 const NEURAL_HINTS = [
   'natural',
   'neural',
   'online',
+  'network',
   'enhanced',
   'premium',
   'wavenet',
@@ -94,24 +120,25 @@ const ROBOTIC_PENALTY_HINTS = [
   'compact',
   'eloquence',
   'festival',
-  'default',
 ];
 
 // Keep track of recently used template indices so consecutive lines are never identical
 const lastUsedIndex = new Map<VoiceCategory, number[]>();
 
-// Keep handle to current audio element so previews don't overlap
 let activeAudio: HTMLAudioElement | null = null;
 let activeAbort: AbortController | null = null;
 
 function sanitizeName(rawName?: string): string {
   const cleaned = (rawName || '').trim().split(/\s+/)[0];
   if (!cleaned) return 'champ';
-  // Keep letters and simple characters so TTS pronounces naturally
   return cleaned.replace(/[^a-zA-Z\u0900-\u097F'-]/g, '') || 'champ';
 }
 
-export function getCoachTemplates(category: VoiceCategory, name: string, context?: string): string[] {
+export function getCoachTemplates(
+  category: VoiceCategory,
+  name: string,
+  context?: string
+): string[] {
   const n = sanitizeName(name);
   const taskSuffix = context ? ` ${context.trim()}.` : '';
 
@@ -181,9 +208,7 @@ export function pickConversationalPhrase(
   if (pool.length <= 1) return pool[0] || '';
 
   const recent = lastUsedIndex.get(category) ?? [];
-  const availableIndices = pool
-    .map((_, i) => i)
-    .filter((i) => !recent.includes(i));
+  const availableIndices = pool.map((_, i) => i).filter((i) => !recent.includes(i));
   const candidates = availableIndices.length > 0 ? availableIndices : pool.map((_, i) => i);
   const picked = candidates[Math.floor(Math.random() * candidates.length)];
 
@@ -192,36 +217,96 @@ export function pickConversationalPhrase(
   return pool[picked];
 }
 
-function guessGender(voice: SpeechSynthesisVoice): VoiceGender | 'unknown' {
-  const sig = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+function guessGender(voice: { name: string; voiceURI?: string }): VoiceGender | 'unknown' {
+  const sig = `${voice.name} ${voice.voiceURI ?? ''}`.toLowerCase();
   if (FEMALE_HINTS.some((h) => sig.includes(h))) return 'female';
   if (MALE_HINTS.some((h) => sig.includes(h))) return 'male';
   return 'unknown';
 }
 
-function isNeuralVoice(voice: SpeechSynthesisVoice): boolean {
-  const sig = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+function isNeuralVoice(voice: { name: string; voiceURI?: string }): boolean {
+  const sig = `${voice.name} ${voice.voiceURI ?? ''}`.toLowerCase();
   return NEURAL_HINTS.some((h) => sig.includes(h));
 }
 
-function cleanVoiceName(name: string): string {
+function cleanVoiceName(name: string, lang: string): string {
+  // Handle Google Android voice IDs like "en-in-x-enc-local" / "en-in-x-ena-network"
+  const googleMatch = name.match(/^([a-z]{2}-[a-z]{2})-x-([a-z0-9]+)-(local|network)$/i);
+  if (googleMatch) {
+    const [, locale, code, mode] = googleMatch;
+    const region =
+      locale.toLowerCase() === 'en-in'
+        ? 'India'
+        : locale.toLowerCase() === 'en-gb'
+        ? 'UK'
+        : locale.toLowerCase() === 'en-us'
+        ? 'US'
+        : locale.toUpperCase();
+    const g = guessGender({ name });
+    const genderLabel = g === 'unknown' ? '' : g === 'female' ? 'Female ' : 'Male ';
+    const modeLabel = mode.toLowerCase() === 'network' ? 'HD' : 'Offline';
+    return `${region} ${genderLabel}${modeLabel} (${code.toUpperCase()})`;
+  }
+
   return name
     .replace(/^Microsoft\s+/i, '')
     .replace(/^Google\s+/i, '')
     .replace(/\s*Online\s*\(Natural\)\s*/i, ' Neural ')
     .replace(/\s*-\s*English\s*\(([^)]+)\)\s*/i, ' ($1)')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim() || lang;
 }
 
 export function isSpeechSynthesisSupported(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  return (
+    Capacitor.isNativePlatform() ||
+    (typeof window !== 'undefined' && 'speechSynthesis' in window)
+  );
 }
 
-export function loadAvailableVoices(timeoutMs = 1500): Promise<SpeechSynthesisVoice[]> {
-  if (!isSpeechSynthesisSupported()) return Promise.resolve([]);
+export async function openAndroidVoiceInstall(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    await TextToSpeech.openInstall();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadAvailableVoices(timeoutMs = 1500): Promise<UnifiedVoice[]> {
+  // Use native Android TextToSpeech directly (Android WebView hides speechSynthesis voices!)
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { voices } = await TextToSpeech.getSupportedVoices();
+      if (Array.isArray(voices) && voices.length > 0) {
+        return voices.map((v: NativeTTSVoice, idx: number) => ({
+          index: idx,
+          uri: v.voiceURI || `${v.name}_${idx}`,
+          name: v.name,
+          lang: v.lang,
+          localService: Boolean(v.localService),
+          isNative: true,
+        }));
+      }
+    } catch {
+      // Fall through to web check just in case
+    }
+  }
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   const existing = window.speechSynthesis.getVoices();
-  if (existing.length > 0) return Promise.resolve(existing);
+  if (existing.length > 0) {
+    return existing.map((v, idx) => ({
+      index: idx,
+      uri: v.voiceURI,
+      name: v.name,
+      lang: v.lang,
+      localService: Boolean(v.localService),
+      isNative: false,
+      webVoice: v,
+    }));
+  }
 
   return new Promise((resolve) => {
     let done = false;
@@ -229,7 +314,17 @@ export function loadAvailableVoices(timeoutMs = 1500): Promise<SpeechSynthesisVo
       if (done) return;
       done = true;
       window.speechSynthesis.removeEventListener('voiceschanged', finish);
-      resolve(window.speechSynthesis.getVoices());
+      resolve(
+        window.speechSynthesis.getVoices().map((v, idx) => ({
+          index: idx,
+          uri: v.voiceURI,
+          name: v.name,
+          lang: v.lang,
+          localService: Boolean(v.localService),
+          isNative: false,
+          webVoice: v,
+        }))
+      );
     };
     window.speechSynthesis.addEventListener('voiceschanged', finish);
     window.setTimeout(finish, timeoutMs);
@@ -237,16 +332,30 @@ export function loadAvailableVoices(timeoutMs = 1500): Promise<SpeechSynthesisVo
 }
 
 export function rankVoices(
-  voices: SpeechSynthesisVoice[],
+  voices: UnifiedVoice[],
   settings: Pick<VoiceCoachSettings, 'gender' | 'accent'>
 ): RankedVoice[] {
-  const english = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-  const source = english.length > 0 ? english : voices;
+  const normalized = voices.map((v, idx) =>
+    'isNative' in v
+      ? v
+      : {
+          index: idx,
+          uri: (v as unknown as SpeechSynthesisVoice).voiceURI,
+          name: (v as unknown as SpeechSynthesisVoice).name,
+          lang: (v as unknown as SpeechSynthesisVoice).lang,
+          localService: Boolean((v as unknown as SpeechSynthesisVoice).localService),
+          isNative: false,
+          webVoice: v as unknown as SpeechSynthesisVoice,
+        }
+  );
+
+  const english = normalized.filter((v) => v.lang.toLowerCase().startsWith('en'));
+  const source = english.length > 0 ? english : normalized;
 
   return source
     .map((voice): RankedVoice => {
       const langLower = voice.lang.toLowerCase();
-      const sig = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+      const sig = `${voice.name} ${voice.uri}`.toLowerCase();
       const isIndianEnglish =
         langLower === 'en-in' ||
         langLower.startsWith('en-in') ||
@@ -256,29 +365,33 @@ export function rankVoices(
         sig.includes('heera') ||
         sig.includes('rishi') ||
         sig.includes('veena');
-      const isNeural = isNeuralVoice(voice);
-      const isOffline = Boolean(voice.localService);
-      const genderGuess = guessGender(voice);
+      const isNeural = isNeuralVoice({ name: voice.name, voiceURI: voice.uri });
+      const isOffline = Boolean(voice.localService) || sig.includes('-local');
+      const genderGuess = guessGender({ name: voice.name, voiceURI: voice.uri });
 
       let score = 0;
-      if (isNeural) score += 50;
-      if (sig.includes('natural')) score += 28;
-      if (sig.includes('neural')) score += 25;
+      if (isNeural) score += 35;
+      if (sig.includes('natural')) score += 22;
+      if (sig.includes('neural') || sig.includes('network')) score += 18;
       if (settings.accent === 'en-IN') {
-        if (isIndianEnglish) score += 45;
-      } else if (langLower.startsWith('en-gb') || langLower.startsWith('en-us') || isIndianEnglish) {
+        if (isIndianEnglish) score += 50;
+      } else if (
+        langLower.startsWith('en-gb') ||
+        langLower.startsWith('en-us') ||
+        isIndianEnglish
+      ) {
         score += 12;
       }
-      if (genderGuess === settings.gender) score += 30;
-      else if (genderGuess !== 'unknown') score -= 18;
-      if (isOffline) score += 10; // slight preference for reliable offline voice when quality is close
+      if (genderGuess === settings.gender) score += 55;
+      else if (genderGuess !== 'unknown') score -= 45;
+      if (isOffline) score += 10;
       if (ROBOTIC_PENALTY_HINTS.some((p) => sig.includes(p))) score -= 35;
 
       return {
         voice,
-        uri: voice.voiceURI,
+        uri: voice.uri,
         name: voice.name,
-        cleanLabel: cleanVoiceName(voice.name),
+        cleanLabel: cleanVoiceName(voice.name, voice.lang),
         lang: voice.lang,
         isIndianEnglish,
         isNeural,
@@ -306,13 +419,8 @@ export function pickBestVoices(
     : undefined;
 
   const offlineCandidates = ranked.filter((r) => r.isOffline);
-  const autoFallback =
-    explicitFallback ??
-    offlineCandidates[0] ??
-    ranked[0] ??
-    null;
+  const autoFallback = explicitFallback ?? offlineCandidates[0] ?? ranked[0] ?? null;
 
-  // If offline and chosen voice requires internet, drop cleanly to fallback
   if (!online && chosen && !chosen.isOffline) {
     return { primary: autoFallback, fallback: autoFallback };
   }
@@ -335,7 +443,10 @@ export function stopCoachVoice(): void {
       activeAudio.src = '';
       activeAudio = null;
     }
-    if (isSpeechSynthesisSupported()) {
+    if (Capacitor.isNativePlatform()) {
+      TextToSpeech.stop().catch(() => {});
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
   } catch {
@@ -453,24 +564,49 @@ async function speakWithCustomEndpoint(
   }
 }
 
-function speakUtterance(
+async function speakWithNativeAndroid(
+  text: string,
+  targetVoice: RankedVoice | null,
+  settings: VoiceCoachSettings
+): Promise<boolean> {
+  try {
+    const jitterRate = Math.max(0.75, Math.min(1.25, settings.rate + (Math.random() - 0.5) * 0.03));
+    const jitterPitch = Math.max(0.85, Math.min(1.15, settings.pitch + (Math.random() - 0.5) * 0.03));
+
+    await TextToSpeech.speak({
+      text,
+      lang: targetVoice?.lang || (settings.accent === 'en-IN' ? 'en-IN' : 'en-US'),
+      rate: jitterRate,
+      pitch: jitterPitch,
+      volume: 1.0,
+      voice: targetVoice ? targetVoice.voice.index : undefined,
+      queueStrategy: QueueStrategy.Flush,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function speakUtteranceWeb(
   text: string,
   targetVoice: RankedVoice | null,
   rate: number,
   pitch: number
 ): Promise<boolean> {
-  if (!isSpeechSynthesisSupported()) return Promise.resolve(false);
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return Promise.resolve(false);
+  }
 
   return new Promise((resolve) => {
     try {
       window.speechSynthesis.cancel();
-      // Slight humanizing micro-variation so announcements don't sound mechanically identical
       const jitterRate = Math.max(0.75, Math.min(1.25, rate + (Math.random() - 0.5) * 0.03));
       const jitterPitch = Math.max(0.85, Math.min(1.15, pitch + (Math.random() - 0.5) * 0.03));
 
       const utter = new SpeechSynthesisUtterance(text);
-      if (targetVoice) {
-        utter.voice = targetVoice.voice;
+      if (targetVoice?.voice.webVoice) {
+        utter.voice = targetVoice.voice.webVoice;
         utter.lang = targetVoice.lang;
       } else {
         utter.lang = 'en-IN';
@@ -526,7 +662,7 @@ export async function speakCoachAnnouncement(params: {
 
   const text = customText?.trim() || pickConversationalPhrase(category, name, context);
 
-  // Optional cloud neural providers (auto fallback to offline system voice on failure)
+  // Optional cloud neural providers (auto fallback to device voice on failure)
   let triedCloud = false;
   if (settings.provider === 'elevenlabs' && settings.elevenLabsApiKey.trim()) {
     triedCloud = true;
@@ -556,11 +692,51 @@ export async function speakCoachAnnouncement(params: {
     }
   }
 
-  // Smart system neural/offline TTS
   const voices = await loadAvailableVoices();
   const ranked = rankVoices(voices, settings);
   const { primary, fallback } = pickBestVoices(ranked, settings);
 
+  // NATIVE ANDROID PATH (works even if WebView speechSynthesis returns 0 voices!)
+  if (Capacitor.isNativePlatform()) {
+    const chosen = primary ?? fallback;
+    const okNative = await speakWithNativeAndroid(text, chosen, settings);
+    if (okNative) {
+      const label = chosen?.cleanLabel || 'Android System Voice (en-IN)';
+      return {
+        ok: true,
+        text,
+        engineUsed: triedCloud ? 'offline_fallback' : 'native_android',
+        voiceName: label,
+        usedFallback: triedCloud,
+        message: triedCloud ? `Used fallback voice: ${label}` : `Spoke with ${label}`,
+      };
+    }
+
+    // Retry with system default language (no explicit voice index)
+    const okDefault = await speakWithNativeAndroid(text, null, settings);
+    if (okDefault) {
+      return {
+        ok: true,
+        text,
+        engineUsed: 'offline_fallback',
+        voiceName: 'Android Default Voice',
+        usedFallback: true,
+        message: 'Used Android default speech engine.',
+      };
+    }
+
+    return {
+      ok: false,
+      text,
+      engineUsed: 'none',
+      voiceName: '',
+      usedFallback: false,
+      message:
+        'Please install Google Speech Services English (India) voice data in Android Settings.',
+    };
+  }
+
+  // BROWSER / DESKTOP PATH
   if (!primary && !fallback) {
     return {
       ok: false,
@@ -568,15 +744,17 @@ export async function speakCoachAnnouncement(params: {
       engineUsed: 'none',
       voiceName: '',
       usedFallback: false,
-      message: 'No speech voice is installed on this device yet.',
+      message: 'No speech voice is installed on this browser yet.',
     };
   }
 
   const chosen = primary ?? fallback;
-  const spokePrimary = await speakUtterance(text, chosen, settings.rate, settings.pitch);
+  const spokePrimary = await speakUtteranceWeb(text, chosen, settings.rate, settings.pitch);
 
   if (spokePrimary && chosen) {
-    const usedFallback = triedCloud || (fallback !== null && chosen.uri === fallback.uri && primary?.uri !== fallback.uri);
+    const usedFallback =
+      triedCloud ||
+      (fallback !== null && chosen.uri === fallback.uri && primary?.uri !== fallback.uri);
     return {
       ok: true,
       text,
@@ -589,9 +767,8 @@ export async function speakCoachAnnouncement(params: {
     };
   }
 
-  // Final safety fallback to offline voice if primary stream failed
   if (fallback && fallback.uri !== chosen?.uri) {
-    const okFb = await speakUtterance(text, fallback, settings.rate, settings.pitch);
+    const okFb = await speakUtteranceWeb(text, fallback, settings.rate, settings.pitch);
     if (okFb) {
       return {
         ok: true,
