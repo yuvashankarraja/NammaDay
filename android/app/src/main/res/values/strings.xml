@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">NammaDay</string>
+    <string name="title_activity_main">NammaDay</string>
+    <string name="package_name">com.nammaday.app</string>
+    <string name="custom_url_scheme">com.nammaday.app</string>
+</resources>
